@@ -15,7 +15,7 @@ export const healthExamples: { name: string; input: ModelInput; note: string }[]
 ];
 
 export function healthSensorInput(reading: SensorReading, calibration: MoistureCalibration | null, demo: boolean, stale: boolean): ModelInput {
-  if (demo) throw new Error('Connect your sensor to compare a live reading. Examples work without a device.');
+  if (demo) throw new Error('Connect your sensor to view soil condition.');
   if (stale) throw new Error('Connection lost. Refresh your sensor before comparing.');
   if (reading.moistureCalibrationId && (!calibration || calibration.deviceId !== reading.deviceId || reading.moistureCalibrationId !== calibration.id)) {
     throw new Error('The saved moisture calibration does not match this reading. Refresh the sensor or check Device.');
@@ -26,7 +26,7 @@ export function healthSensorInput(reading: SensorReading, calibration: MoistureC
   const input: ModelInput = { moisture: reading.moisturePercent, nitrogen: reading.nitrogenMgKg, phosphorus: reading.phosphorusMgKg, potassium: reading.potassiumMgKg, oxygen: reading.oxygenPercent };
   for (const [feature, value] of Object.entries(input)) {
     if (feature === 'oxygen' && value == null) continue;
-    if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`Waiting for ${feature === 'moisture' ? 'calibrated moisture' : feature}. No example values are substituted.`);
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`Waiting for ${feature === 'moisture' ? 'calibrated moisture' : feature}. Refresh your sensor reading.`);
     if (value < 0 || (feature === 'moisture' && value > 100)) throw new Error(feature === 'moisture' ? 'Moisture is outside the calibrated 0-100% scale. Check probe contact and calibration.' : `${feature} must be zero or greater.`);
     if (feature === 'oxygen' && value > 100) throw new Error('Oxygen must be between 0 and 100%.');
   }

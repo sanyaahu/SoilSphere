@@ -7,6 +7,7 @@ import csv
 import json
 import hashlib
 from collections import Counter
+from itertools import product
 from pathlib import Path
 
 import pandas as pd
@@ -69,8 +70,25 @@ def main():
     # corners; balanced weights keep the minority corner class represented.
     # Native missing-value routes retain absent oxygen as missing. No imputer
     # replaces it with an invented oxygen measurement.
-    fitted = forest().set_params(class_weight='balanced', min_samples_leaf=1)
-    fitted.fit(train[FEATURES], train.label)
+    # User-specified dry endpoint: zero moisture is Unhealthy. These are
+    # explicitly synthetic training anchors, never measured pots or test data.
+    # Span independently varying nutrients and present/missing oxygen so high
+    # nutrient or oxygen values cannot hide the dry endpoint during learning.
+    nutrient_levels = [[0., float(train[f].median()), 2999.] for f in FEATURES[1:4]]
+    anchors = pd.DataFrame([
+        dict(moisture=0., nitrogen=n, phosphorus=p, potassium=k, oxygen=o,
+             label='unhealthy', sample_id=f'zero-moisture-synthetic-{i:03d}',
+             split='train', provenance='SYNTHETIC: user-specified zero-moisture endpoint',
+             sample_weight=2.)
+        for i, (n, p, k, o) in enumerate(product(*nutrient_levels, [np.nan, 0., 10., 18., 20.9, 25.]))
+    ])
+    anchors.to_csv(DATA / 'zero_moisture_training_anchors.csv', index=False, na_rep='')
+    fit_data = pd.concat([train, anchors], ignore_index=True)
+    weights = np.concatenate([np.ones(len(train)), anchors.sample_weight.to_numpy()])
+    # All features are available at each split so moisture can compete with
+    # nutrient/oxygen splits in every tree. No runtime rule changes predictions.
+    fitted = forest().set_params(class_weight='balanced', min_samples_leaf=1, max_features=None)
+    fitted.fit(fit_data[FEATURES], fit_data.label, sample_weight=weights)
     classifier = fitted
     scores = fitted.predict_proba(data[FEATURES])
     fixtures = [dict(input={k: None if pd.isna(v) else v for k,v in row.items()}, prediction=str(classifier.classes_[int(score.argmax())]), scores=score.tolist(),
@@ -80,13 +98,14 @@ def main():
     artifacts = ROOT / 'artifacts'
     (artifacts / 'health_demo_parity.json').write_text(json.dumps(fixtures, separators=(',', ':')))
     model = dict(version=1, task='health', demoOnly=True, status='synthetic_assumption_demo',
-                 labelDefinition='table_grid_corners_edges_interior_v1',
+                 labelDefinition='table_grid_with_synthetic_zero_moisture_endpoint_v2',
+                 syntheticTraining=dict(rows=len(anchors), moisture=0, label='unhealthy', sampleWeight=2.),
                  classes=classifier.classes_.tolist(), numericFeatures=FEATURES, optionalFeatures=['oxygen'], categories={},
                  ranges=ranges(train, FEATURES),
                  units=dict(moisture='relative_percent', nitrogen='mg/kg', phosphorus='mg/kg', potassium='mg/kg', oxygen='percent'),
                  moistureCalibrationId='SYNTHETIC-DEMO-NOT-A-DEVICE-PROFILE',
                  metrics=dict(rows=46, testRows=len(test), testAccuracy=None, cvAccuracy=None),
-                 limitations=['16 moisture inputs are synthetic.', 'All labels describe table position, not independently assessed plant health.'],
+                 limitations=['16 moisture inputs are synthetic.', 'Zero-moisture anchors are synthetic assumptions, not new measurements.', 'All labels describe table position, not independently assessed plant health.'],
                  trees=[])
     for estimator in classifier.estimators_:
         tree = estimator.tree_
@@ -102,10 +121,25 @@ def main():
                          prediction=str(classifier.classes_[int(score.argmax())]))
                      for row, score in zip(masked.to_dict(orient='records'), mask_scores)]
     (artifacts / 'health_demo_missing_oxygen_parity.json').write_text(json.dumps(mask_fixtures, separators=(',', ':')))
+    rng = np.random.default_rng(20261206)
+    checks = pd.DataFrame(rng.uniform(0, 2999, (512, 3)), columns=FEATURES[1:4])
+    checks['moisture'] = 0.
+    checks['oxygen'] = rng.uniform(0, 25, len(checks))
+    checks.loc[checks.index % 2 == 0, 'oxygen'] = np.nan
+    checks = checks[FEATURES]
+    assert (fitted.predict(checks) == 'unhealthy').all(), 'Dry endpoint not learned across sensor range'
+    zero_scores = fitted.predict_proba(checks)
+    (artifacts / 'health_demo_zero_moisture_parity.json').write_text(json.dumps([
+        dict(input={k: None if pd.isna(v) else v for k, v in row.items()},
+             prediction=str(classifier.classes_[int(score.argmax())]), scores=score.tolist())
+        for row, score in zip(checks.to_dict(orient='records'), zero_scores)
+    ], separators=(',', ':')))
     report = dict(task='synthetic_grid_label_agreement_NOT_plant_health_accuracy',
                   rows_by_batch=data.batch_id.value_counts().to_dict(), measured_oxygen_rows=int(data.oxygen.notna().sum()),
                   missing_oxygen_rows=int(data.oxygen.isna().sum()),
                   original_file_sha256={name: hashlib.sha256(value).hexdigest() for name,value in old_bytes.items()},
+                  synthetic_training_rows=len(anchors), synthetic_sample_weight=2.,
+                  max_features=fitted.max_features,
                   label_counts=dict(Counter(data.label)), training_pots=train.sample_id.tolist(), test_pots=test.sample_id.tolist(),
                   demo_test_agreement=metrics(test.label, fitted.predict(test[FEATURES])),
                   note='Synthetic/proxy agreement only. Physical pot independence across experiments and shared moisture calibration are not verified. Do not present as real-world health accuracy.')

@@ -7,6 +7,7 @@ import { makeSample, samplesToCsv } from '../src/ml/samples.ts';
 import { mapEsp32Reading } from '../src/sensor-mapping.ts';
 import { fertilizerSensorInput } from '../src/ml/fertilizer-input.ts';
 import { chooseReadings, normalizeDeviceUrl, SENSOR_TIMEOUT_MS } from '../src/device-connection.ts';
+import { sensorStatus, healthRecommendation, fertilizerRecommendation } from '../src/sensor-advice.ts';
 import { healthSensorInput, healthLabels, healthExamples } from '../src/ml/health-input.ts';
 
 const load = name => JSON.parse(readFileSync(new URL(name, import.meta.url), 'utf8'));
@@ -30,6 +31,31 @@ test('health demo matches Python on all 46 old and new rows and returns one of t
     actual.scores.forEach((value, index) => assert.ok(Math.abs(value - fixture.scores[index]) < 1e-10));
   }
   for (const example of healthExamples) assert.ok(healthLabels[predictFertilizer(health, example.input).prediction]);
+});
+
+test('retrained forest learns zero moisture as Unhealthy with or without oxygen', () => {
+  const health = load('../src/ml/health-model.json');
+  const fixtures = load('../ml/artifacts/health_demo_zero_moisture_parity.json');
+  assert.equal(fixtures.length, 512);
+  for (const fixture of fixtures) {
+    const actual = predictFertilizer(health, fixture.input);
+    assert.equal(actual.prediction, 'unhealthy');
+    const winner = health.classes[actual.scores.indexOf(Math.max(...actual.scores))];
+    assert.equal(winner, 'unhealthy', 'The forest votes must produce the result without a runtime override');
+    actual.scores.forEach((score, index) => assert.ok(Math.abs(score - fixture.scores[index]) < 1e-10));
+  }
+  for (const oxygenPercent of [null, 0, 20.9, 25]) {
+    for (const nitrogenMgKg of [0, 2999]) {
+      for (const phosphorusMgKg of [0, 2999]) {
+        for (const potassiumMgKg of [0, 2999]) {
+          const input = healthSensorInput({ ...reading, moisturePercent: 0, oxygenPercent,
+            nitrogenMgKg, phosphorusMgKg, potassiumMgKg }, null, false, false);
+          assert.equal(predictFertilizer(health, input).prediction, 'unhealthy');
+        }
+      }
+    }
+  }
+  assert.throws(() => predictFertilizer(health, { ...fixtures[0].input, moisture: null }), /Missing measurement: moisture/);
 });
 
 test('health training labels follow table corners, remaining perimeter, and interior cells', () => {
@@ -245,4 +271,111 @@ test('exported samples match Python health-training schema with raw and calibrat
   assert.match(csv, /"relative_percent"/);
   assert.match(csv, /"raw_adc"/);
   assert.match(csv, /"wet, ""reference"""/);
+});
+
+const liveState = { demo: false, stale: false };
+test('Overview distinguishes a dry reading, missing moisture, and uncalibrated raw readings', () => {
+  assert.equal(sensorStatus({ ...reading, moisturePercent: 0 }, 'moisturePercent', liveState).tone, 'watch');
+  assert.match(sensorStatus({ ...reading, moisturePercent: 0 }, 'moisturePercent', liveState).text, /Dry/);
+  assert.equal(sensorStatus({ ...reading, moisturePercent: 50 }, 'moisturePercent', liveState).tone, 'good');
+  assert.match(sensorStatus({ ...reading, moisturePercent: 95 }, 'moisturePercent', liveState).text, /Near wet reference/);
+  assert.match(sensorStatus({ ...reading, moisturePercent: null, moistureRaw: 0 }, 'moisturePercent', liveState).text, /Calibrate/);
+  assert.equal(sensorStatus({ ...reading, moisturePercent: null, moistureRaw: null }, 'moisturePercent', liveState).text, 'Not measured');
+});
+
+test('Overview never treats preview, stale, or invalid values as healthy measurements', () => {
+  for (const key of ['moisturePercent', 'oxygenPercent', 'lightLux', 'co2Ppm', 'nitrogenMgKg', 'phosphorusMgKg', 'potassiumMgKg']) {
+    assert.equal(sensorStatus(reading, key, { demo: true, stale: false }).text, 'Preview value');
+    assert.equal(sensorStatus(reading, key, { demo: false, stale: true }).text, 'Refresh reading');
+    assert.equal(sensorStatus({ ...reading, [key]: NaN }, key, liveState).tone, 'neutral');
+  }
+  assert.match(sensorStatus({ ...reading, nitrogenMgKg: 0 }, 'nitrogenMgKg', liveState).text, /Not detected/);
+  assert.equal(sensorStatus(reading, 'nitrogenMgKg', liveState).tone, 'neutral');
+  assert.equal(sensorStatus({ ...reading, oxygenPercent: 17 }, 'oxygenPercent', liveState).tone, 'watch');
+  assert.equal(sensorStatus({ ...reading, oxygenPercent: 20.5 }, 'oxygenPercent', liveState).tone, 'good');
+});
+
+test('health advice uses current values, checks a zero-moisture probe first, and handles wet low-oxygen soil', () => {
+  const dry = healthRecommendation('unhealthy', { ...reading, moisturePercent: 0 }, liveState);
+  assert.match(dry, /0.0%/);
+  assert.match(dry, /probe fully into the soil/);
+  assert.match(dry, /If the soil is dry/);
+  const wet = healthRecommendation('unhealthy', { ...reading, moisturePercent: 95, oxygenPercent: 17 }, liveState);
+  assert.match(wet, /95.0%.*17.0%/);
+  assert.match(wet, /Pause watering/);
+  assert.match(wet, /drainage/);
+  assert.notEqual(wet, dry);
+});
+
+test('health label changes the routine advice without inventing absent oxygen or nutrient targets', () => {
+  const current = { ...reading, moisturePercent: 55, oxygenPercent: null };
+  const healthy = healthRecommendation('healthy', current, liveState);
+  const watch = healthRecommendation('could_be_better', current, liveState);
+  const unhealthy = healthRecommendation('unhealthy', current, liveState);
+  assert.match(healthy, /routine steady/);
+  assert.match(watch, /monitor the next reading/);
+  assert.match(unhealthy, /soil test/);
+  assert.match(healthy, /55.0%/);
+  assert.doesNotMatch(healthy, /oxygen/);
+});
+
+test('fertilizer advice includes its class and current nutrient evidence, and neither advisor acts on stale or preview readings', () => {
+  const current = { ...reading, moisturePercent: 55 };
+  const advice = fertilizerRecommendation('Urea', current, liveState);
+  assert.match(advice, /Urea/);
+  assert.match(advice, /N 37/);
+  assert.match(advice, /55.0%/);
+  assert.match(advice, /soil test/);
+  for (const state of [{ demo: true, stale: false }, { demo: false, stale: true }]) {
+    assert.equal(healthRecommendation('healthy', current, state), null);
+    assert.equal(fertilizerRecommendation('Urea', current, state), null);
+  }
+});
+
+test('oxygen status tolerates near-ambient 21.3 percent readings without hiding low or unusually high readings', () => {
+  for (const oxygenPercent of [19, 20.9, 21, 21.3, 21.5]) {
+    assert.deepEqual(sensorStatus({ ...reading, oxygenPercent }, 'oxygenPercent', liveState),
+      { text: 'Good aeration', tone: 'good' });
+  }
+  assert.deepEqual(sensorStatus({ ...reading, oxygenPercent: 21.6 }, 'oxygenPercent', liveState), { text: 'Above ambient oxygen', tone: 'neutral' });
+  assert.match(sensorStatus({ ...reading, oxygenPercent: 17 }, 'oxygenPercent', liveState).text, /Low oxygen/);
+  assert.deepEqual(sensorStatus({ ...reading, oxygenPercent: 18.5 }, 'oxygenPercent', liveState), { text: 'Below ambient oxygen', tone: 'neutral' });
+});
+
+test('relative moisture does not flag moderate or freshly watered soil as unhealthy', () => {
+  for (const moisturePercent of [20, 30, 39.9, 40, 50, 70, 70.1, 80, 89.9, 90, 100]) {
+    const current = { ...reading, moisturePercent, oxygenPercent: 21.3 };
+    assert.notEqual(sensorStatus(current, 'moisturePercent', liveState).tone, 'watch');
+    const advice = healthRecommendation('healthy', current, liveState);
+    assert.doesNotMatch(advice, /Pause watering|water gradually/);
+  }
+  const low = { ...reading, moisturePercent: 19.9 };
+  assert.equal(sensorStatus(low, 'moisturePercent', liveState).tone, 'watch');
+  assert.match(healthRecommendation('unhealthy', low, liveState), /if dry/);
+  const wet = { ...reading, moisturePercent: 90, oxygenPercent: 17.9 };
+  assert.equal(sensorStatus(wet, 'moisturePercent', liveState).tone, 'watch');
+  assert.match(healthRecommendation('unhealthy', wet, liveState), /Pause watering/);
+});
+
+test('valid nutrient values, CO2 levels, and light intensity remain descriptive instead of bad-health flags', () => {
+  for (const key of ['nitrogenMgKg', 'phosphorusMgKg', 'potassiumMgKg']) {
+    for (const value of [0, 1, 50, 250, 1000, 2999])
+      assert.equal(sensorStatus({ ...reading, [key]: value }, key, liveState).tone, 'neutral');
+  }
+  for (const co2Ppm of [350, 400, 420, 1000, 1001, 5000, 10000])
+    assert.equal(sensorStatus({ ...reading, co2Ppm }, 'co2Ppm', liveState).tone, 'neutral');
+  for (const lightLux of [0, 100, 999, 1000, 9999, 10000, 49999, 50000, 100000, 140000])
+    assert.equal(sensorStatus({ ...reading, lightLux }, 'lightLux', liveState).tone, 'neutral');
+});
+
+test('bright daylight stays available through hardware mapping, and invalid ranges still get caught', () => {
+  for (const lux of [100001, 120000, 140000]) {
+    const current = mapEsp32Reading({ ...sensor, lux });
+    assert.equal(current.lightLux, lux);
+    assert.equal(sensorStatus(current, 'lightLux', liveState).tone, 'neutral');
+  }
+  assert.equal(mapEsp32Reading({ ...sensor, lux: 140001 }).lightLux, null);
+  for (const [key, value] of [['moisturePercent', 101], ['oxygenPercent', 25.1], ['lightLux', 140001], ['co2Ppm', 10001], ['nitrogenMgKg', 3000]])
+    assert.equal(sensorStatus({ ...reading, [key]: value }, key, liveState).tone, 'watch');
+  assert.equal(sensorStatus({ ...reading, co2Ppm: 0 }, 'co2Ppm', liveState).tone, 'watch');
 });

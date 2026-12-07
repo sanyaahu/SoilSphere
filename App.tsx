@@ -17,6 +17,7 @@ import {
 import { fetchReadings, fetchSensorHistory } from './src/api';
 import { demoReadings, display, SensorReading } from './src/data';
 import { getInsights } from './src/recommendations';
+import { sensorStatus, type SensorStatus } from './src/sensor-advice';
 import { useIsFocused, useRouter } from 'expo-router';
 import { useChat } from './src/state/chat';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -84,18 +85,24 @@ function Heading({
   );
 }
 
+function StatusPhrase({ status }: { status: SensorStatus }) {
+  return <Text style={[s.sensorStatus, status.tone === 'good' ? s.statusGood : status.tone === 'watch' ? s.statusWatch : s.statusNeutral]}>{status.text}</Text>;
+}
+
 function Metric({
   icon,
   label,
   value,
   unit,
   digits = 0,
+  status,
 }: {
   icon: string;
   label: string;
   value: number | null;
   unit: string;
   digits?: number;
+  status: SensorStatus;
 }) {
   return (
     <Card style={s.metric}>
@@ -104,6 +111,7 @@ function Metric({
       <Text style={s.metricValue}>
         {display(value, digits)} <Text style={s.unit}>{unit}</Text>
       </Text>
+      <StatusPhrase status={status} />
     </Card>
   );
 }
@@ -113,11 +121,13 @@ function Nutrient({
   symbol,
   value,
   tint,
+  status,
 }: {
   name: string;
   symbol: string;
   value: number | null;
   tint: string;
+  status: SensorStatus;
 }) {
   return (
     <View style={s.nutrient}>
@@ -127,6 +137,7 @@ function Nutrient({
       <Text style={s.muted}>{name}</Text>
       <Text style={s.nutrientValue}>{display(value)}</Text>
       <Text style={s.unit}>mg/kg</Text>
+      <StatusPhrase status={status} />
     </View>
   );
 }
@@ -134,12 +145,15 @@ function Nutrient({
 function Overview({
   reading,
   demo,
+  stale,
   onAdvisor,
 }: {
   reading: SensorReading;
   demo: boolean;
+  stale: boolean;
   onAdvisor: () => void;
 }) {
+  const state = { demo, stale };
   return (
     <>
       <WeatherCard />
@@ -163,7 +177,7 @@ function Overview({
             <Text style={s.muted}>
               {demo
                 ? 'Sample readings for your app preview'
-                : 'Latest reading from your device'}
+                : stale ? 'Last reading — reconnect your device' : 'Latest reading from your device'}
             </Text>
           </View>
         </View>
@@ -173,7 +187,7 @@ function Overview({
             Updated {fmtTime(reading.timestamp)}
           </Text>
           <Text style={s.source}>
-            {demo ? 'DEMO DATA' : 'LIVE DATA'}
+            {demo ? 'DEMO DATA' : stale ? 'LAST READING' : 'LIVE DATA'}
           </Text>
         </View>
       </Card>
@@ -183,50 +197,54 @@ function Overview({
         <View style={s.row}>
           <Nutrient
             name="Nitrogen"
+            status={sensorStatus(reading, 'nitrogenMgKg', state)}
             symbol="N"
             value={reading.nitrogenMgKg}
             tint="#E8F2D8"
           />
           <Nutrient
             name="Phosphorus"
+            status={sensorStatus(reading, 'phosphorusMgKg', state)}
             symbol="P"
             value={reading.phosphorusMgKg}
             tint="#E8ECF7"
           />
           <Nutrient
             name="Potassium"
+            status={sensorStatus(reading, 'potassiumMgKg', state)}
             symbol="K"
             value={reading.potassiumMgKg}
             tint="#F8EBDC"
           />
         </View>
-        <Text style={s.disclaimer}>
-          NPK values are directional estimates until the probe is validated.
-        </Text>
       </Card>
 
       <Heading title="Your environment" note="Latest measurements" />
       <View style={s.grid}>
         <Metric
           icon="◒"
+          status={sensorStatus(reading, 'moisturePercent', state)}
           label={reading.moistureCalibrationId ? 'Relative soil moisture' : reading.moisturePercent !== null ? 'Soil moisture' : 'Soil moisture (raw)'}
           value={reading.moisturePercent ?? reading.moistureRaw ?? null}
           unit={reading.moisturePercent !== null ? '%' : 'ADC'}
         />
         <Metric
           icon="☼"
+          status={sensorStatus(reading, 'lightLux', state)}
           label="Light exposure"
           value={reading.lightLux}
           unit="lux"
         />
         <Metric
           icon="◌"
+          status={sensorStatus(reading, 'co2Ppm', state)}
           label="Carbon dioxide"
           value={reading.co2Ppm}
           unit="ppm"
         />
         <Metric
           icon="◎"
+          status={sensorStatus(reading, 'oxygenPercent', state)}
           label="Oxygen"
           value={reading.oxygenPercent}
           unit="%"
@@ -815,6 +833,7 @@ export default function App({
           <Overview
             reading={reading}
             demo={demo}
+            stale={stale}
             onAdvisor={openChat}
           />
         ) : tab === 'Trends' ? (
@@ -1093,6 +1112,10 @@ const s = StyleSheet.create({
     fontSize: 21,
     marginBottom: 9,
   },
+  sensorStatus: { fontSize: 11, lineHeight: 16, fontWeight: '600', marginTop: 8, flexShrink: 1 },
+  statusGood: { color: color.green },
+  statusWatch: { color: '#94621D' },
+  statusNeutral: { color: color.muted },
   metricValue: {
     color: color.ink,
     fontSize: 23,

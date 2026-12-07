@@ -6,7 +6,7 @@ An Expo/React Native frontend for the capstone sensor, with an offline fertilize
 
 The fertilizer model's temperature (°C) and relative humidity (%) inputs come from the SCD30 CO₂ sensor's `temperature` and `humidity` readings. **Advisor → Fertilizer model → My sensors** shows those measured values explicitly. CO₂ concentration in ppm is not a fertilizer-model feature. Missing temperature or humidity blocks prediction rather than substituting an example reading. This wiring is specific to the fertilizer model; it does not change health-model training or sample export.
 
-Start the existing app with `npm start` and reload it in Expo Go. Open the **Advisor** tab (models are below the current observations) and press **Run model example** to run the bundled 200-tree classifier immediately, without an API key or Python server. The **Dataset example** is explicitly separate from **My sensors**. In the sensor view, choose the soil type; crop selection is no longer required. The retrained model uses NPK, moisture, temperature, humidity, and soil type. The original CSV retains its crop column for provenance, but training and prediction exclude it. Missing measurements are never filled with dataset averages or preview values. The fertilizer dataset does not document how its NPK/moisture values were measured, so sensor comparisons are marked experimental. A fertilizer class is not converted into a healthy/unhealthy label or a fertilizer application rate.
+Start the existing app with `npm start` and reload it in Expo Go. Open the **Advisor** tab with a connected sensor and choose the soil type, then press **Run prediction**. Both model panels use current device measurements; example selectors have been removed. No API key or Python server is needed for offline inference. Crop selection is not required. The retrained model uses NPK, moisture, temperature, humidity, and soil type. The original CSV retains its crop column for provenance, but training and prediction exclude it. Missing measurements are never filled with dataset averages or preview values. The fertilizer dataset does not document how its NPK/moisture values were measured, so sensor comparisons are marked experimental. A fertilizer class is not converted into a healthy/unhealthy label or a fertilizer application rate.
 
 The **Device** tab has moisture calibration. Enter at least three actual settled ADC readings for dry soil and three for your chosen wet-soil reference. Describe the soil and wetting/drainage procedure. The saved scale is relative: dry reference = 0%, wet reference = 100%; it is not volumetric water content. Profiles are tied to the device ID. Raw readings and out-of-span values are preserved. N/P/K are recorded in mg/kg. You can collect and train with raw moisture before calibration is ready.
 
@@ -28,7 +28,7 @@ The phone model matches Python predictions and class scores on all 599 source ro
 
 ### Experimental soil-condition demo
 
-The Advisor screen includes **Soil-condition model** with **Examples** and **My sensors** views. The bundled 200-tree demo uses calibrated moisture and N/P/K in mg/kg and displays **Healthy**, **Could be better**, or **Unhealthy**. Example cases run offline without hardware. Live comparisons require a fresh device reading, complete NPK, and a device-reported moisture percentage (0% is valid) or a saved app calibration. App calibration overrides the firmware percentage when available; raw ADC alone still needs calibration. Missing measurements are never replaced by example values. Values outside calibration bounds block comparison. Missing-reading messages use neutral text; advisory range notices are hidden for the health demo.
+The Advisor screen includes **Soil-condition model** using current sensor readings. The bundled 200-tree demo uses calibrated moisture and N/P/K in mg/kg and displays **Healthy**, **Could be better**, or **Unhealthy**. Both example modes have been removed from the app. Live comparisons require a fresh device reading, complete NPK, and a device-reported moisture percentage (0% is valid) or a saved app calibration. App calibration overrides the firmware percentage when available; raw ADC alone still needs calibration. Missing measurements are never replaced by example values. Values outside calibration bounds block comparison. Missing-reading messages use neutral text; advisory range notices are hidden for the health demo.
 
 The original data contains 26 measured NPK triples and 10 recorded moisture percentages, plus 16 explicitly synthetic moisture values. Provisional labels encode the user's experimental definitions: the four corners of each 4-by-5 experiment table are unhealthy; all other perimeter cells could be better; the six interior cells healthy. Duplicate readings in a cell share its label, regardless of the earlier moisture threshold. These labels do not establish plant health or recommended fertilizer doses. The original table has 9 healthy, 4 unhealthy, and 13 could-be-better readings, split into 18 training and 8 demonstration-test entries. Its source files are preserved.
 
@@ -121,3 +121,35 @@ The Advisor screen has local trend rules that work without an AI key. They flag 
 Tap the 💬 button on the Advisor tab to open the chat. The phone sends chat questions to the local server's `POST /chat`. The server grounds answers in its latest reading, and keeps API credentials off the phone. With no provider configured, chat gives a local summary. For OpenAI, set `AI_PROVIDER=openai`, `OPENAI_API_KEY`, and optionally `OPENAI_MODEL`. For Claude, set `AI_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`, and the enabled `ANTHROPIC_MODEL`. See `server/.env.example`. Set these as server environment variables before `npm run api`; do not use `EXPO_PUBLIC_` for secrets.
 
 The local server is a development bridge. Before deployment, move it to a secured host with user authentication, HTTPS, persistent storage, and rate limiting. Pump control is intentionally not exposed until firmware safety limits and an emergency stop are implemented.
+
+## Sensor status and care suggestions
+
+Overview uses deterministic status phrases; the forest still supplies the overall
+soil-condition label. Advisor adds short actions supported by current values and
+suppresses predictions/advice for preview or disconnected readings. After the
+first fertilizer run, its result follows current readings and clears when inputs
+are incomplete or stale. Changing soil type requires another run.
+
+`src/sensor-advice.ts` keeps conservative product defaults together. On the
+relative moisture scale, 0% prompts a probe check and below 20% prompts a dry-soil
+check. From 20% upward, lower/moderate/higher moisture phrases describe the scale;
+90%+ is near the wet reference, not proof of waterlogging. High moisture combined
+with oxygen below 18% prompts a drainage check. These are prototype observation
+rules, not crop-specific targets or volumetric water-content thresholds.
+Oxygen 19–21.5% retains the near-ambient display tolerance. 18–19% and 21.5–25%
+receive neutral below/above-ambient descriptions rather than sensor-fault claims.
+Light and CO₂ are descriptive, not universal good/bad health judgments. A single
+lux reading cannot distinguish direct from indirect light. Hardware light mapping
+accepts the VEML7700 range through 140,000 lux, matching the backend's limit.
+Zero NPK is a valid undetected reading and 2999 mg/kg is the acquisition limit;
+neither is automatically a soil-health or sensor-failure diagnosis. Invalid ranges,
+missing values, and stale readings retain their separate handling. Temperature
+and humidity have no independent healthy/unhealthy status cutoffs in the UI.
+Advisor guidance uses the same relative moisture interpretation. No model weights
+or firmware pump thresholds were changed by this status-threshold audit.
+
+References: [soil moisture calibration and relative comparisons](https://extension.arizona.edu/publication/guide-maintaining-and-calibrating-field-installed-soil-and-plant-moisture-sensors),
+[crop-specific soil-test recommendations](https://extension.psu.edu/soil-testing),
+and [wet soils and oxygen](https://extension.colostate.edu/resource/understanding-tree-roots/).
+
+Sensor references: [VEML7700 range](https://www.vishay.com/docs/84286/veml7700.pdf), [SCD30 specifications](https://sensirion.com/products/catalog/SCD30), [plant-specific lighting](https://extension.umn.edu/garden-and-home/yard-and-garden/gardening-in-minnesota/lighting-for-indoor-plants).

@@ -45,3 +45,5 @@ ml/.venv/
 ml/**/__pycache__/
 ml/artifacts/*.joblib
 ml/data/sensor_readings*.csv
+
+/.venv/

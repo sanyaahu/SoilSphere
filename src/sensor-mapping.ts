@@ -45,7 +45,7 @@ export function mapEsp32Reading(
     temperatureC: measured(sensor.temperature, -40, 100),
     humidityPercent: measured(sensor.humidity, 0, 100),
 
-    lightLux: measured(sensor.lux, 0, 100000),
+    lightLux: measured(sensor.lux, 0, 140000),
     co2Ppm: measured(sensor.co2, 0, 10000),
     oxygenPercent: measured(sensor.oxygen, 0, 25),
 

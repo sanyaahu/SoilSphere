@@ -69,3 +69,16 @@ The measured-only subset has three complete interior readings. Labels remain
 experimental assumptions; the independent binary health trainer is a separate
 pipeline and does not accept the third class. Collect more measured pots and
 independent health assessments before claiming predictive reliability.
+
+ZERO-MOISTURE RETRAINING
+The rebuild adds a separate zero_moisture_training_anchors.csv containing 162
+synthetic, train-only examples labeled Unhealthy at 0% moisture, per the user's
+requested behavior. Nutrients vary independently across 0, each training-set
+median, and the sensor maximum (2999 mg/kg); oxygen varies across missing,
+0, 10, 18, 20.9, and 25 percent. Each anchor has sample weight 2.
+These are assumed endpoint examples, not additional measured pots. The original
+46 readings, original labels, and holdout assignments are preserved. Every tree
+considers all five features at each split so moisture can drive classification.
+The exported forest learns the dry endpoint; runtime inference has no override.
+The zero-moisture parity file checks 512 unseen nutrient/oxygen combinations.
+Test agreement remains proxy-label agreement, not plant-health accuracy.
