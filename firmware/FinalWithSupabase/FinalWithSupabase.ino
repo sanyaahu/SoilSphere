@@ -56,6 +56,8 @@ const int PENDING_UPLOADS_PER_PASS = 10;          // keep loop() responsive whil
 const float MOISTURE_THRESHOLD_PERCENT = 30.0f;
 const unsigned long AUTO_RUN_MS = 10UL * 1000UL;             // 10 seconds
 const unsigned long AUTO_COOLDOWN_MS = 60UL * 60UL * 1000UL; // 1 hour after the run ends
+const unsigned long AUTO_START_DELAY_MS = 5UL * 60UL * 1000UL; // no automatic run in the first 5 min after power-on
+const int DRY_READINGS_REQUIRED = 3;  // about 9 s of consistent low readings before a run starts
 const int MOISTURE_FAULT_RAW = 3500;  // above this the probe is likely disconnected: don't pump
 
 // Manual control from the app's hold-to-run button (Pump tab).
@@ -668,15 +670,27 @@ void applyPump() {
 // Called after each sensor update (every 3 s). Starts a 10 s run when moisture is low,
 // unless a run is already going or the 1-hour wait since the last run hasn't passed.
 // The app button is not involved here.
+int dryReadingCount = 0;
+
 void checkAutoWatering() {
   if (autoPumpRunning) return;
+  if (millis() < AUTO_START_DELAY_MS) return;  // let the sensors and probe settle after power-on
 
   if (moistureRaw > MOISTURE_FAULT_RAW) {
+    dryReadingCount = 0;
     Serial.println("[pump] moisture probe reading out of range - not watering");
     return;
   }
-  if (moisturePercent >= MOISTURE_THRESHOLD_PERCENT) return;
+  if (moisturePercent >= MOISTURE_THRESHOLD_PERCENT) {
+    dryReadingCount = 0;
+    return;
+  }
   if (hasAutoRun && (long)(millis() - nextAutoAllowedAt) < 0) return;  // still in the 1-hour wait
+
+  // Require several low readings in a row, so one bad reading can't start the pump.
+  dryReadingCount++;
+  if (dryReadingCount < DRY_READINGS_REQUIRED) return;
+  dryReadingCount = 0;
 
   autoPumpRunning = true;
   autoRunUntil = millis() + AUTO_RUN_MS;
