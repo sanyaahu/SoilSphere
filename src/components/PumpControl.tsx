@@ -100,7 +100,7 @@ export function PumpControl() {
       <Text style={p.small}>
         Safety: the pump also stops by itself about 2 seconds after the app stops talking to it.
         Needs the latest FinalWithSupabase.ino on the board; change its address on the Device tab.
-        The board also runs the pump on its own whenever moisture is below 5%.
+        The board also runs the pump for 10 seconds when moisture is below 30%, then waits 1 hour before it can run automatically again. The button does not change that schedule.
       </Text>
     </View>
   );

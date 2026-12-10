@@ -51,8 +51,11 @@ const int PENDING_UPLOADS_PER_PASS = 10;          // keep loop() responsive whil
 // MOSFET driver "In" pin: HIGH = pump on, LOW = pump off (one direction only).
 #define PUMP_PIN 7
 
-// Auto-watering: pump runs while moisture is below the threshold, stops once it's at or above.
-const float MOISTURE_THRESHOLD_PERCENT = 5.0f;
+// Auto-watering: when moisture is below the threshold, the pump runs for AUTO_RUN_MS.
+// After that run it waits AUTO_COOLDOWN_MS before it may run automatically again.
+const float MOISTURE_THRESHOLD_PERCENT = 30.0f;
+const unsigned long AUTO_RUN_MS = 10UL * 1000UL;             // 10 seconds
+const unsigned long AUTO_COOLDOWN_MS = 60UL * 60UL * 1000UL; // 1 hour after the run ends
 const int MOISTURE_FAULT_RAW = 3500;  // above this the probe is likely disconnected: don't pump
 
 // Manual control from the app's hold-to-run button (Pump tab).
@@ -138,6 +141,9 @@ float moisturePercent = 0.0f;
 
 // Pump state
 volatile bool autoPumpRunning = false;
+volatile unsigned long autoRunUntil = 0;     // millis() when the current 10 s run ends
+bool hasAutoRun = false;
+unsigned long nextAutoAllowedAt = 0;         // millis() after which an automatic run may start
 volatile bool manualPumpOn = false;
 volatile unsigned long manualLeaseUntil = 0;
 
@@ -659,29 +665,37 @@ void applyPump() {
   digitalWrite(PUMP_PIN, (autoPumpRunning || manualPumpOn) ? HIGH : LOW);
 }
 
-// Called after each sensor update (every 3 s).
+// Called after each sensor update (every 3 s). Starts a 10 s run when moisture is low,
+// unless a run is already going or the 1-hour wait since the last run hasn't passed.
+// The app button is not involved here.
 void checkAutoWatering() {
-  bool wantOn = moistureRaw <= MOISTURE_FAULT_RAW &&
-                moisturePercent < MOISTURE_THRESHOLD_PERCENT;
-  if (wantOn == autoPumpRunning) return;  // no change, nothing to print
+  if (autoPumpRunning) return;
 
-  autoPumpRunning = wantOn;
-  applyPump();
-  if (wantOn) {
-    Serial.printf("[pump] moisture %.1f%% below %.0f%% - pump ON\n",
-                  moisturePercent, MOISTURE_THRESHOLD_PERCENT);
-  } else if (moistureRaw > MOISTURE_FAULT_RAW) {
-    Serial.println("[pump] moisture probe reading out of range - pump OFF");
-  } else {
-    Serial.printf("[pump] moisture %.1f%% reached %.0f%% - pump OFF\n",
-                  moisturePercent, MOISTURE_THRESHOLD_PERCENT);
+  if (moistureRaw > MOISTURE_FAULT_RAW) {
+    Serial.println("[pump] moisture probe reading out of range - not watering");
+    return;
   }
+  if (moisturePercent >= MOISTURE_THRESHOLD_PERCENT) return;
+  if (hasAutoRun && (long)(millis() - nextAutoAllowedAt) < 0) return;  // still in the 1-hour wait
+
+  autoPumpRunning = true;
+  autoRunUntil = millis() + AUTO_RUN_MS;
+  hasAutoRun = true;
+  nextAutoAllowedAt = autoRunUntil + AUTO_COOLDOWN_MS;
+  applyPump();
+  Serial.printf("[pump] moisture %.1f%% below %.0f%% - pump ON for 10 s\n",
+                moisturePercent, MOISTURE_THRESHOLD_PERCENT);
 }
 
-// Stops a manual run if the app stops renewing it.
-// Separate task so the lease is enforced even while loop() is busy reading sensors.
-void manualPumpWatchdogTask(void *param) {
+// Runs in its own task every 50 ms, so the 10 s auto run and the button's safety lease
+// both end on time even while loop() is busy reading sensors.
+void pumpWatchdogTask(void *param) {
   for (;;) {
+    if (autoPumpRunning && (long)(millis() - autoRunUntil) >= 0) {
+      autoPumpRunning = false;
+      applyPump();
+      Serial.println("[pump] auto run finished - next automatic run allowed in 1 hour");
+    }
     if (manualPumpOn && (long)(millis() - manualLeaseUntil) >= 0) {
       manualPumpOn = false;
       applyPump();
@@ -829,7 +843,7 @@ void setup() {
   server.on("/pump/off", HTTP_POST, handlePumpOff);
   server.begin();
 
-  xTaskCreate(manualPumpWatchdogTask, "pumpWatchdog", 2048, NULL, 2, NULL);
+  xTaskCreate(pumpWatchdogTask, "pumpWatchdog", 2048, NULL, 2, NULL);
 
   Serial.println("SoilSphere web server started!");
 
