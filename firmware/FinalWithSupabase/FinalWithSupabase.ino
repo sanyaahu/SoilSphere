@@ -49,15 +49,14 @@ const int PENDING_UPLOADS_PER_PASS = 10;          // keep loop() responsive whil
 // Pump motor
 // ========================
 // MOSFET driver "In" pin: HIGH = pump on, LOW = pump off (one direction only).
-#define PUMP_PIN 7
+// GPIO 21 is EXT2 pin 18 on the Olimex board. EXT1 pin 21 is the +5 V input, so don't use it.
+#define PUMP_PIN 21
 
-// Auto-watering: when moisture is below the threshold, the pump runs for AUTO_RUN_MS.
-// After that run it waits AUTO_COOLDOWN_MS before it may run automatically again.
-const float MOISTURE_THRESHOLD_PERCENT = 30.0f;
-const unsigned long AUTO_RUN_MS = 10UL * 1000UL;             // 10 seconds
-const unsigned long AUTO_COOLDOWN_MS = 60UL * 60UL * 1000UL; // 1 hour after the run ends
-const unsigned long AUTO_START_DELAY_MS = 5UL * 60UL * 1000UL; // no automatic run in the first 5 min after power-on
-const int DRY_READINGS_REQUIRED = 3;  // about 9 s of consistent low readings before a run starts
+// Auto-watering: every 10 minutes the board checks moisture. If it's below the threshold,
+// the pump runs for AUTO_RUN_MS. Either way the next check is 10 minutes later.
+const float MOISTURE_THRESHOLD_PERCENT = 40.0f;
+const unsigned long AUTO_RUN_MS = 10UL * 1000UL;                 // 10 seconds
+const unsigned long CHECK_INTERVAL_MS = 10UL * 60UL * 1000UL;   // 10 minutes between checks
 const int MOISTURE_FAULT_RAW = 3500;  // above this the probe is likely disconnected: don't pump
 
 // Manual control from the app's hold-to-run button (Pump tab).
@@ -144,8 +143,7 @@ float moisturePercent = 0.0f;
 // Pump state
 volatile bool autoPumpRunning = false;
 volatile unsigned long autoRunUntil = 0;     // millis() when the current 10 s run ends
-bool hasAutoRun = false;
-unsigned long nextAutoAllowedAt = 0;         // millis() after which an automatic run may start
+unsigned long nextMoistureCheckAt = 0;       // millis() of the next moisture check
 volatile bool manualPumpOn = false;
 volatile unsigned long manualLeaseUntil = 0;
 
@@ -670,32 +668,24 @@ void applyPump() {
 // Called after each sensor update (every 3 s). Starts a 10 s run when moisture is low,
 // unless a run is already going or the 1-hour wait since the last run hasn't passed.
 // The app button is not involved here.
-int dryReadingCount = 0;
-
+// Called after each sensor update. Only acts when a 10-minute check is due.
 void checkAutoWatering() {
   if (autoPumpRunning) return;
-  if (millis() < AUTO_START_DELAY_MS) return;  // let the sensors and probe settle after power-on
+  if ((long)(millis() - nextMoistureCheckAt) < 0) return;  // not time for a check yet
 
+  nextMoistureCheckAt = millis() + CHECK_INTERVAL_MS;
   if (moistureRaw > MOISTURE_FAULT_RAW) {
-    dryReadingCount = 0;
     Serial.println("[pump] moisture probe reading out of range - not watering");
     return;
   }
   if (moisturePercent >= MOISTURE_THRESHOLD_PERCENT) {
-    dryReadingCount = 0;
+    Serial.printf("[pump] moisture %.1f%% is fine - next check in 10 min\n", moisturePercent);
     return;
   }
-  if (hasAutoRun && (long)(millis() - nextAutoAllowedAt) < 0) return;  // still in the 1-hour wait
-
-  // Require several low readings in a row, so one bad reading can't start the pump.
-  dryReadingCount++;
-  if (dryReadingCount < DRY_READINGS_REQUIRED) return;
-  dryReadingCount = 0;
 
   autoPumpRunning = true;
   autoRunUntil = millis() + AUTO_RUN_MS;
-  hasAutoRun = true;
-  nextAutoAllowedAt = autoRunUntil + AUTO_COOLDOWN_MS;
+  nextMoistureCheckAt = autoRunUntil + CHECK_INTERVAL_MS;  // check again 10 min after this run ends
   applyPump();
   Serial.printf("[pump] moisture %.1f%% below %.0f%% - pump ON for 10 s\n",
                 moisturePercent, MOISTURE_THRESHOLD_PERCENT);
@@ -769,6 +759,7 @@ void setup() {
   delay(2000);
 
   Serial.println("Starting SoilSphere...");
+  nextMoistureCheckAt = millis() + CHECK_INTERVAL_MS;  // first moisture check 10 min after power-on
 
   // I2C
   Wire.begin(SDA_PIN, SCL_PIN);

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSoilSettings } from '../state/soil-settings';
 
-// Talks to firmware/FinalWithSupabase/FinalWithSupabase.ino (pump on pin 7):
+// Talks to firmware/FinalWithSupabase/FinalWithSupabase.ino (pump on GPIO 21):
 //   POST /pump/on  - run for another 2 s (the firmware's MANUAL_LEASE_MS)
 //   POST /pump/off - stop now
 // While the button is held we re-send /pump/on every RENEW_MS. If that stops (finger lifted
@@ -100,7 +100,7 @@ export function PumpControl() {
       <Text style={p.small}>
         Safety: the pump also stops by itself about 2 seconds after the app stops talking to it.
         Needs the latest FinalWithSupabase.ino on the board; change its address on the Device tab.
-        The board also runs the pump for 10 seconds when moisture is below 30%, then waits 1 hour before it can run automatically again. The button does not change that schedule.
+        The board checks moisture every 10 minutes and runs the pump for 10 seconds if it is below 40%. The button does not change that schedule.
       </Text>
     </View>
   );
