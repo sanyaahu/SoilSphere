@@ -59,11 +59,7 @@ const unsigned long AUTO_RUN_MS = 10UL * 1000UL;                 // 10 seconds
 const unsigned long CHECK_INTERVAL_MS = 10UL * 60UL * 1000UL;   // 10 minutes between checks
 const int MOISTURE_FAULT_RAW = 3500;  // above this the probe is likely disconnected: don't pump
 
-// Manual control from the app's hold-to-run button (Pump tab).
-// The app re-sends /pump/on about every 0.5 s while the button is held. If those stop
-// arriving (finger lifted but /pump/off lost, Wi-Fi drop, app closed), the pump stops
-// by itself once the lease runs out.
-const unsigned long MANUAL_LEASE_MS = 2000;
+
 
 // ========================
 // Moisture calibration
@@ -144,8 +140,10 @@ float moisturePercent = 0.0f;
 volatile bool autoPumpRunning = false;
 volatile unsigned long autoRunUntil = 0;     // millis() when the current 10 s run ends
 unsigned long nextMoistureCheckAt = 0;       // millis() of the next moisture check
+
+// App button: on while held, off when released. Independent of the auto run.
 volatile bool manualPumpOn = false;
-volatile unsigned long manualLeaseUntil = 0;
+bool pumpOutputOn = false;  // last state written to the pump pin, for logging
 
 int nitrogen = -1;
 int phosphorus = -1;
@@ -660,15 +658,20 @@ void handleSensors() {
 // ========================
 // Pump control
 // ========================
-// The pump is on if either the moisture rule or the app's button wants it on.
+// The pump pin is on if either the auto run or the app button wants it on.
+// Every change is printed.
 void applyPump() {
-  digitalWrite(PUMP_PIN, (autoPumpRunning || manualPumpOn) ? HIGH : LOW);
+  bool on = autoPumpRunning || manualPumpOn;
+  digitalWrite(PUMP_PIN, on ? HIGH : LOW);
+  if (on != pumpOutputOn) {
+    pumpOutputOn = on;
+    Serial.printf("[pump] output %s (auto=%d, button=%d)\n",
+                  on ? "ON" : "OFF", (int)autoPumpRunning, (int)manualPumpOn);
+  }
 }
 
-// Called after each sensor update (every 3 s). Starts a 10 s run when moisture is low,
-// unless a run is already going or the 1-hour wait since the last run hasn't passed.
-// The app button is not involved here.
-// Called after each sensor update. Only acts when a 10-minute check is due.
+// Called after each sensor update. When a 10-minute check is due and the soil is below
+// the threshold, starts a 10 s run. The app button is not involved here.
 void checkAutoWatering() {
   if (autoPumpRunning) return;
   if ((long)(millis() - nextMoistureCheckAt) < 0) return;  // not time for a check yet
@@ -691,28 +694,36 @@ void checkAutoWatering() {
                 moisturePercent, MOISTURE_THRESHOLD_PERCENT);
 }
 
-// Runs in its own task every 50 ms, so the 10 s auto run and the button's safety lease
-// both end on time even while loop() is busy reading sensors.
+// Ends the 10 s auto run when its time is up. Called from the watchdog task and from loop().
+void endFinishedRuns() {
+  if (autoPumpRunning && (long)(millis() - autoRunUntil) >= 0) {
+    autoPumpRunning = false;
+    applyPump();
+    Serial.println("[pump] auto run finished - next moisture check in 10 min");
+  }
+}
+
+// Runs every 50 ms, so the 10 s run ends on time
+// even while loop() is busy reading sensors.
 void pumpWatchdogTask(void *param) {
   for (;;) {
-    if (autoPumpRunning && (long)(millis() - autoRunUntil) >= 0) {
-      autoPumpRunning = false;
-      applyPump();
-      Serial.println("[pump] auto run finished - next automatic run allowed in 1 hour");
-    }
-    if (manualPumpOn && (long)(millis() - manualLeaseUntil) >= 0) {
-      manualPumpOn = false;
-      applyPump();
-      Serial.println("[pump] manual: no signal from app - released");
-    }
+    endFinishedRuns();
     vTaskDelay(pdMS_TO_TICKS(50));
   }
 }
 
+
+// ========================
+// Setup
+// ========================
+// ========================
+// App button handlers. These only touch the button's own state, so the auto run and its
+// 10-minute schedule are never changed by button use.
+// ========================
 void sendPumpState(int code) {
   String json = "{\"pumpRunning\":";
   json += (autoPumpRunning || manualPumpOn) ? "true" : "false";
-  json += ",\"manual\":";
+  json += ",\"button\":";
   json += manualPumpOn ? "true" : "false";
   json += ",\"autoWatering\":";
   json += autoPumpRunning ? "true" : "false";
@@ -721,23 +732,22 @@ void sendPumpState(int code) {
   server.send(code, "application/json", json);
 }
 
-// POST /pump/on - start (or keep running) the pump for another MANUAL_LEASE_MS.
+// POST /pump/on - button pressed: pump on until /pump/off.
 void handlePumpOn() {
-  manualLeaseUntil = millis() + MANUAL_LEASE_MS;
   if (!manualPumpOn) {
     manualPumpOn = true;
     applyPump();
-    Serial.println("[pump] manual ON");
+    Serial.println("[pump] button ON");
   }
   sendPumpState(200);
 }
 
-// POST /pump/off - release the button. The pump keeps running only if moisture is below the threshold.
+// POST /pump/off - button released.
 void handlePumpOff() {
   if (manualPumpOn) {
     manualPumpOn = false;
     applyPump();
-    Serial.println("[pump] manual OFF");
+    Serial.println("[pump] button OFF");
   }
   sendPumpState(200);
 }
@@ -747,9 +757,6 @@ void handlePumpStatus() {
   sendPumpState(200);
 }
 
-// ========================
-// Setup
-// ========================
 void setup() {
   // Pump: hold it off from the very first moment
   digitalWrite(PUMP_PIN, LOW);
@@ -759,7 +766,6 @@ void setup() {
   delay(2000);
 
   Serial.println("Starting SoilSphere...");
-  nextMoistureCheckAt = millis() + CHECK_INTERVAL_MS;  // first moisture check 10 min after power-on
 
   // I2C
   Wire.begin(SDA_PIN, SCL_PIN);
@@ -848,11 +854,14 @@ void setup() {
   server.on("/pump/off", HTTP_POST, handlePumpOff);
   server.begin();
 
-  xTaskCreate(pumpWatchdogTask, "pumpWatchdog", 2048, NULL, 2, NULL);
+  if (xTaskCreate(pumpWatchdogTask, "pumpWatchdog", 4096, NULL, 2, NULL) != pdPASS) {
+    Serial.println("ERROR: pump watchdog task did not start");
+  }
 
   Serial.println("SoilSphere web server started!");
 
   updateSensors();
+  checkAutoWatering();  // first check happens right at power-on
   lastSensorUpdate = millis();
   historyWindowStart = millis();
   historyWindowActive = true;
@@ -867,6 +876,7 @@ void setup() {
 void loop() {
   server.handleClient();
   checkWifi();
+  endFinishedRuns();
 
   if (millis() - lastSensorUpdate >= sensorInterval) {
     lastSensorUpdate = millis();

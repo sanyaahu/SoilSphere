@@ -1,16 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSoilSettings } from '../state/soil-settings';
 
-// Talks to firmware/FinalWithSupabase/FinalWithSupabase.ino (pump on GPIO 21):
-//   POST /pump/on  - run for another 2 s (the firmware's MANUAL_LEASE_MS)
-//   POST /pump/off - stop now
-// While the button is held we re-send /pump/on every RENEW_MS. If that stops (finger lifted
-// and /pump/off lost, Wi-Fi drop, app backgrounded) the firmware stops the pump on its own.
-const RENEW_MS = 500;
+// Hold-to-run button for firmware/FinalWithSupabase/FinalWithSupabase.ino (pump on GPIO 21).
+//   Press:   POST /pump/on   - pump on
+//   Release: POST /pump/off  - pump off
+// No timer. The button is separate from the automatic moisture rule and never changes it.
 const REQUEST_TIMEOUT_MS = 3000;
 
-type Status = 'idle' | 'starting' | 'running' | 'error';
+type Status = 'idle' | 'running' | 'error';
 
 async function pumpRequest(deviceUrl: string, action: 'on' | 'off') {
   const controller = new AbortController();
@@ -33,47 +31,43 @@ export function PumpControl() {
   const [status, setStatus] = useState<Status>('idle');
   const [message, setMessage] = useState('');
   const holding = useRef(false);
-  const renewTimer = useRef<ReturnType<typeof setInterval> | null>(null);
-  // Kept in a ref so the renew timer and unmount cleanup always use the latest saved address.
+  // Kept in a ref so the release handlers always use the latest saved address.
   const urlRef = useRef(deviceUrl);
   useEffect(() => { urlRef.current = deviceUrl; }, [deviceUrl]);
 
-  function release(showIdle = true) {
-    const wasHolding = holding.current;
-    holding.current = false;
-    if (renewTimer.current) clearInterval(renewTimer.current);
-    renewTimer.current = null;
-    if (!wasHolding) return;
-    void pumpRequest(urlRef.current, 'off').catch(() => undefined);
-    // An "on" still in flight could land after the "off"; a second "off" covers that.
-    setTimeout(() => void pumpRequest(urlRef.current, 'off').catch(() => undefined), 600);
-    if (showIdle) setStatus('idle');
-  }
-
   function press() {
     holding.current = true;
-    setStatus('starting');
     setMessage('');
-    const renew = () =>
-      pumpRequest(urlRef.current, 'on')
-        .then(() => { if (holding.current) setStatus('running'); })
-        .catch((e: unknown) => {
-          if (!holding.current) return;
-          release(false);
-          setStatus('error');
-          setMessage(e instanceof Error ? e.message : String(e));
-        });
-    void renew();
-    renewTimer.current = setInterval(renew, RENEW_MS);
+    setStatus('running');
+    pumpRequest(urlRef.current, 'on').catch((e: unknown) => {
+      setStatus('error');
+      setMessage(e instanceof Error ? e.message : String(e));
+    });
   }
 
-  // Leaving the page mid-press stops the pump.
+  function release() {
+    if (!holding.current) return;
+    holding.current = false;
+    setStatus('idle');
+    // Send the off twice: the second one covers an "on" that was still in flight.
+    void pumpRequest(urlRef.current, 'off').catch(() => undefined);
+    setTimeout(() => void pumpRequest(urlRef.current, 'off').catch(() => undefined), 600);
+  }
+
+  // Leaving the page while holding releases the pump.
   useEffect(() => () => {
-    if (renewTimer.current) clearInterval(renewTimer.current);
     if (holding.current) void pumpRequest(urlRef.current, 'off').catch(() => undefined);
   }, []);
 
-  const on = status === 'running' || status === 'starting';
+  // If the app goes to the background while held, release right away.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next !== 'active') release();
+    });
+    return () => sub.remove();
+  });
+
+  const on = status === 'running';
   return (
     <View style={p.card}>
       <Text style={p.title}>Water pump</Text>
@@ -82,11 +76,10 @@ export function PumpControl() {
       <View style={p.center}>
         <Pressable
           onPressIn={press}
-          onPressOut={() => release()}
+          onPressOut={release}
           style={[p.button, on && p.buttonOn]}
           accessibilityRole="button"
           accessibilityLabel="Hold to run pump"
-          accessibilityState={{ busy: status === 'starting' }}
         >
           <Text style={[p.buttonIcon, on && p.textOn]}>{on ? '≋' : '⏻'}</Text>
           <Text style={[p.buttonText, on && p.textOn]}>{on ? 'Pumping…' : 'Hold to pump'}</Text>
@@ -94,13 +87,11 @@ export function PumpControl() {
       </View>
 
       <Text style={[p.status, status === 'error' && p.error]} accessibilityLiveRegion="polite">
-        {status === 'running' ? '● Pump is ON' : status === 'starting' ? 'Starting…' : status === 'error' ? message : '○ Pump is off'}
+        {status === 'running' ? '● Pump is ON' : status === 'error' ? message : '○ Pump is off'}
       </Text>
       <Text style={p.small} selectable>Device: {deviceUrl}</Text>
       <Text style={p.small}>
-        Safety: the pump also stops by itself about 2 seconds after the app stops talking to it.
-        Needs the latest FinalWithSupabase.ino on the board; change its address on the Device tab.
-        The board checks moisture every 10 minutes and runs the pump for 10 seconds if it is below 40%. The button does not change that schedule.
+        The automatic moisture rule runs on its own schedule. The button does not change it.
       </Text>
     </View>
   );
