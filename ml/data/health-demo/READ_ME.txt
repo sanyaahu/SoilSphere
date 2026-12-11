@@ -77,8 +77,20 @@ requested behavior. Nutrients vary independently across 0, each training-set
 median, and the sensor maximum (2999 mg/kg); oxygen varies across missing,
 0, 10, 18, 20.9, and 25 percent. Each anchor has sample weight 2.
 These are assumed endpoint examples, not additional measured pots. The original
-46 readings, original labels, and holdout assignments are preserved. Every tree
+46 readings and holdout assignments are preserved. Original labels remain in
+the source files and the combined CSV's original_label column. Every tree
 considers all five features at each split so moisture can drive classification.
 The exported forest learns the dry endpoint; runtime inference has no override.
 The zero-moisture parity file checks 512 unseen nutrient/oxygen combinations.
 Test agreement remains proxy-label agreement, not plant-health accuracy.
+
+40-70% MOISTURE RELABELING
+Per the user's request, the rebuild promotes only Could be better rows with
+relative moisture from 40% to 70%, inclusive, to Healthy. Unhealthy rows and
+all other labels are unchanged. This changes 10 rows (7 original-table and
+3 second-table rows), including 7 training and 3 demonstration-test rows.
+Combined counts are now 25 healthy, 8 unhealthy, and 13 could_be_better.
+Source files and train/test membership stay unchanged. The derived combined
+CSV preserves original_label and records the revised label_basis; the evaluation
+report lists each changed sample ID. This is a user-defined demo assumption,
+not an independently validated moisture threshold or plant-health assessment.
