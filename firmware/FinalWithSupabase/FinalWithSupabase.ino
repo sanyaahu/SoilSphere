@@ -52,11 +52,11 @@ const int PENDING_UPLOADS_PER_PASS = 10;          // keep loop() responsive whil
 // GPIO 21 is EXT2 pin 18 on the Olimex board. EXT1 pin 21 is the +5 V input, so don't use it.
 #define PUMP_PIN 21
 
-// Auto-watering: every 10 minutes the board checks moisture. If it's below the threshold,
-// the pump runs for AUTO_RUN_MS. Either way the next check is 10 minutes later.
+// Auto-watering: every 30 seconds the board checks moisture. If it's below the threshold,
+// the pump runs for AUTO_RUN_MS. Either way the next check is 30 seconds later.
 const float MOISTURE_THRESHOLD_PERCENT = 40.0f;
 const unsigned long AUTO_RUN_MS = 10UL * 1000UL;                 // 10 seconds
-const unsigned long CHECK_INTERVAL_MS = 10UL * 60UL * 1000UL;   // 10 minutes between checks
+const unsigned long CHECK_INTERVAL_MS = 30UL * 1000UL;   // 30 seconds between checks
 const int MOISTURE_FAULT_RAW = 3500;  // above this the probe is likely disconnected: don't pump
 
 
@@ -670,7 +670,7 @@ void applyPump() {
   }
 }
 
-// Called after each sensor update. When a 10-minute check is due and the soil is below
+// Called after each sensor update. When a 30-second check is due and the soil is below
 // the threshold, starts a 10 s run. The app button is not involved here.
 void checkAutoWatering() {
   if (autoPumpRunning) return;
@@ -682,13 +682,13 @@ void checkAutoWatering() {
     return;
   }
   if (moisturePercent >= MOISTURE_THRESHOLD_PERCENT) {
-    Serial.printf("[pump] moisture %.1f%% is fine - next check in 10 min\n", moisturePercent);
+    Serial.printf("[pump] moisture %.1f%% is fine - next check in 30 s\n", moisturePercent);
     return;
   }
 
   autoPumpRunning = true;
   autoRunUntil = millis() + AUTO_RUN_MS;
-  nextMoistureCheckAt = autoRunUntil + CHECK_INTERVAL_MS;  // check again 10 min after this run ends
+  nextMoistureCheckAt = autoRunUntil + CHECK_INTERVAL_MS;  // check again 30 s after this run ends
   applyPump();
   Serial.printf("[pump] moisture %.1f%% below %.0f%% - pump ON for 10 s\n",
                 moisturePercent, MOISTURE_THRESHOLD_PERCENT);
@@ -699,7 +699,7 @@ void endFinishedRuns() {
   if (autoPumpRunning && (long)(millis() - autoRunUntil) >= 0) {
     autoPumpRunning = false;
     applyPump();
-    Serial.println("[pump] auto run finished - next moisture check in 10 min");
+    Serial.println("[pump] auto run finished - next moisture check in 30 s");
   }
 }
 
@@ -718,7 +718,7 @@ void pumpWatchdogTask(void *param) {
 // ========================
 // ========================
 // App button handlers. These only touch the button's own state, so the auto run and its
-// 10-minute schedule are never changed by button use.
+// check schedule are never changed by button use.
 // ========================
 void sendPumpState(int code) {
   String json = "{\"pumpRunning\":";
