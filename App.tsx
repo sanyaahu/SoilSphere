@@ -29,9 +29,10 @@ import { useSoilSettings } from './src/state/soil-settings';
 import { WeatherCard } from './src/components/WeatherCard';
 import { DeviceConnection } from './src/components/DeviceConnection';
 import { PumpControl } from './src/components/PumpControl';
+import { Co2FluxCalculator } from './src/components/Co2FluxCalculator';
 
 // 'Chat' is a full-screen route opened from the Advisor page, not a tab-bar entry.
-export type Tab = 'Overview' | 'Trends' | 'Advisor' | 'Pump' | 'Device' | 'Chat';
+export type Tab = 'Overview' | 'Trends' | 'Advisor' | 'Pump' | 'Device' | 'Chat' | 'Flux';
 
 const color = {
   bg: '#F6F7F1',
@@ -147,11 +148,13 @@ function Overview({
   demo,
   stale,
   onAdvisor,
+  onFlux,
 }: {
   reading: SensorReading;
   demo: boolean;
   stale: boolean;
   onAdvisor: () => void;
+  onFlux: () => void;
 }) {
   const state = { demo, stale };
   return (
@@ -251,6 +254,15 @@ function Overview({
           digits={1}
         />
       </View>
+
+      <TouchableOpacity style={[s.banner, { backgroundColor: color.green }]} onPress={onFlux} accessibilityRole="button" accessibilityLabel="Open CO₂ flux calculator">
+        <View style={{ flex: 1 }}>
+          <Text style={s.bannerKicker}>CO₂ FLUX</Text>
+          <Text style={s.bannerTitle}>What does your soil release?</Text>
+          <Text style={s.bannerBody}>Run a five-minute chamber test to measure CO₂ change and estimate flux.</Text>
+        </View>
+        <Text style={s.bannerArrow}>→</Text>
+      </TouchableOpacity>
 
       <TouchableOpacity style={s.banner} onPress={onAdvisor}>
         <View style={{ flex: 1 }}>
@@ -704,7 +716,7 @@ export default function App({
   // Automatic refresh: updates sensor data without showing
   // the pull-to-refresh indicator or reloading the screen.
   useEffect(() => {
-    if (!focused) return;
+    if (!focused || tab === 'Flux') return;
     let active = true;
     let loading = false;
 
@@ -749,7 +761,7 @@ export default function App({
       active = false;
       clearInterval(timer);
     };
-  }, [settings.deviceUrl, focused]);
+  }, [settings.deviceUrl, focused, tab]);
 
   // Hide the tab bar while typing so the input sits directly above the keyboard.
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -784,18 +796,18 @@ export default function App({
       <StatusBar style="dark" />
 
       <View style={s.top}>
-        {tab === 'Chat' ? (
+        {tab === 'Chat' || tab === 'Flux' ? (
           <View style={s.logoRow}>
             <TouchableOpacity
               style={s.back}
-              onPress={closeChat}
+              onPress={tab === 'Flux' ? () => router.canGoBack() ? router.back() : go('Overview') : closeChat}
               accessibilityRole="button"
-              accessibilityLabel="Back to Advisor"
+              accessibilityLabel={tab === 'Flux' ? 'Back to Overview' : 'Back to Advisor'}
               hitSlop={10}
             >
               <Text style={s.backText}>←</Text>
             </TouchableOpacity>
-            <Text style={s.chatTitle}>Ask SoilSphere</Text>
+            <Text style={s.chatTitle}>{tab === 'Flux' ? 'CO₂ flux' : 'Ask SoilSphere'}</Text>
           </View>
         ) : (
           <View style={s.logoRow}>
@@ -809,7 +821,7 @@ export default function App({
           </View>
         )}
         <Text style={s.topState}>
-          {demo ? '● Preview' : stale ? '● Last reading' : '● Connected'}
+          {tab === 'Flux' ? '5-MIN TEST' : demo ? '● Preview' : stale ? '● Last reading' : '● Connected'}
         </Text>
       </View>
 
@@ -824,7 +836,7 @@ export default function App({
       <ScrollView
         style={{ flex: 1 }}
         contentContainerStyle={[s.content, tab === 'Advisor' && s.fabClearance]}
-        refreshControl={refreshControl}
+        refreshControl={tab === 'Flux' ? undefined : refreshControl}
         keyboardShouldPersistTaps="handled"
       >
         <Text style={s.pageLabel}>{tab}</Text>
@@ -835,6 +847,7 @@ export default function App({
             demo={demo}
             stale={stale}
             onAdvisor={openChat}
+            onFlux={() => router.push('/flux')}
           />
         ) : tab === 'Trends' ? (
           <Trends readings={calibrated} />
@@ -845,6 +858,8 @@ export default function App({
             demo={demo}
             stale={stale}
           />
+        ) : tab === 'Flux' ? (
+          <Co2FluxCalculator active={focused} />
         ) : tab === 'Pump' ? (
           <PumpControl />
         ) : (

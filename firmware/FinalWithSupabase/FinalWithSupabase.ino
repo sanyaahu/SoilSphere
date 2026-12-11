@@ -128,6 +128,9 @@ WebServer server(80);
 // Sensor readings
 // ========================
 float co2 = NAN;
+// Distinguish new SCD30 measurements from repeated HTTP responses.
+unsigned long co2SampleId = 0;
+unsigned long lastCo2SampleAt = 0;
 float temperature = NAN;
 float humidity = NAN;
 float lux = NAN;
@@ -499,6 +502,8 @@ void updateSensors() {
     if (scd30.read()) {
       freshSCD30Reading = true;
       co2 = scd30.CO2;
+      co2SampleId++;
+      lastCo2SampleAt = millis();
       temperature = scd30.temperature;
       humidity = scd30.relative_humidity;
     }
@@ -617,6 +622,9 @@ void handleSensors() {
 
   json += "\"co2\":";
   json += isfinite(co2) ? String(co2, 2) : "null";
+  json += ",\"co2SampleId\":" + String(co2SampleId);
+  json += ",\"co2AgeMs\":";
+  json += co2SampleId > 0 ? String(millis() - lastCo2SampleAt) : "null";
 
   json += ",\"temperature\":";
   json += isfinite(temperature) ? String(temperature, 2) : "null";

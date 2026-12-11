@@ -58,17 +58,38 @@ test('retrained forest learns zero moisture as Unhealthy with or without oxygen'
   assert.throws(() => predictFertilizer(health, { ...fixtures[0].input, moisture: null }), /Missing measurement: moisture/);
 });
 
-test('health training labels follow table corners, remaining perimeter, and interior cells', () => {
+test('health labels promote Could be better readings at 40-70% moisture and preserve other grid labels', () => {
   const fixtures = load('../ml/artifacts/health_demo_parity.json');
   const counts = { healthy: 0, unhealthy: 0, could_be_better: 0 };
   for (const row of fixtures) {
     const outerRow = row.fertilizerTbsp === 0 || row.fertilizerTbsp === 3;
     const outerColumn = ['dry', 'waterlogged'].includes(row.waterTreatment);
-    const expected = outerRow && outerColumn ? 'unhealthy' : outerRow || outerColumn ? 'could_be_better' : 'healthy';
+    const gridLabel = outerRow && outerColumn ? 'unhealthy' : outerRow || outerColumn ? 'could_be_better' : 'healthy';
+    const expected = gridLabel === 'could_be_better' && row.input.moisture >= 40 && row.input.moisture <= 70 ? 'healthy' : gridLabel;
     assert.equal(row.assignedLabel, expected);
     counts[expected]++;
   }
-  assert.deepEqual(counts, { healthy: 15, unhealthy: 8, could_be_better: 23 });
+  assert.deepEqual(counts, { healthy: 25, unhealthy: 8, could_be_better: 13 });
+});
+
+test('retrained forest predicts Healthy for the relabeled 40-70% readings with and without oxygen', () => {
+  const health = load('../src/ml/health-model.json');
+  const report = load('../ml/artifacts/health_demo_evaluation.json');
+  const fixtures = load('../ml/artifacts/health_demo_parity.json');
+  assert.equal(report.relabeled_rows.length, 10);
+  for (const row of report.relabeled_rows) {
+    assert.equal(row.original_label, 'could_be_better');
+    assert.equal(row.label, 'healthy');
+  }
+  const promoted = fixtures.filter(row => {
+    const perimeter = [0, 3].includes(row.fertilizerTbsp) || ['dry', 'waterlogged'].includes(row.waterTreatment);
+    return perimeter && row.assignedLabel === 'healthy';
+  });
+  assert.equal(promoted.length, 10);
+  for (const row of promoted) {
+    assert.equal(predictFertilizer(health, row.input).prediction, 'healthy');
+    assert.equal(predictFertilizer(health, { ...row.input, oxygen: null }).prediction, 'healthy');
+  }
 });
 
 test('combined model preserves all original rows and learns missing oxygen routes without filling oxygen values', () => {

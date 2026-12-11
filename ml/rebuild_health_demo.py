@@ -58,10 +58,23 @@ def main():
             row['split'] = 'test' if j % 3 == 2 else 'train'
     data = pd.concat([data, pd.DataFrame(new_rows)], ignore_index=True)
     data[FEATURES] = data[FEATURES].apply(pd.to_numeric)
+    # User-requested demo policy: promote only Could be better readings in
+    # the inclusive 40-70% moisture band. Keep source labels and splits intact.
+    data['original_label'] = data.label
+    promoted = (data.label == 'could_be_better') & data.moisture.between(40, 70)
+    data.loc[promoted, 'label'] = 'healthy'
+    data.loc[promoted, 'label_basis'] = (
+        'PROXY: user-requested Healthy relabel for 40-70% relative moisture; '
+        'not independently assessed plant health'
+    )
+    relabeled = data.loc[promoted, ['sample_id', 'moisture', 'original_label', 'label', 'split']].to_dict(orient='records')
+    for row, label in zip(review + new_review, data.label):
+        row['demo_label'] = label
     data.to_csv(DATA / 'combined_demo_training.csv', index=False, na_rep='')
     review += new_review
     assert len(data) == 46 and data.sample_id.is_unique
-    assert Counter(data.label) == {'healthy': 15, 'unhealthy': 8, 'could_be_better': 23}
+    assert Counter(data.label) == {'healthy': 25, 'unhealthy': 8, 'could_be_better': 13}
+    assert len(relabeled) == 10
     assert data.oxygen.notna().sum() == 9
     train, test = data[data.split == 'train'], data[data.split == 'test']
     assert set(train.sample_id).isdisjoint(test.sample_id)
@@ -98,14 +111,16 @@ def main():
     artifacts = ROOT / 'artifacts'
     (artifacts / 'health_demo_parity.json').write_text(json.dumps(fixtures, separators=(',', ':')))
     model = dict(version=1, task='health', demoOnly=True, status='synthetic_assumption_demo',
-                 labelDefinition='table_grid_with_synthetic_zero_moisture_endpoint_v2',
+                 labelDefinition='table_grid_with_healthy_40_70_moisture_and_zero_endpoint_v3',
+                 labelPolicy=dict(promoteFrom='could_be_better', promoteTo='healthy',
+                                  moistureMin=40, moistureMax=70, inclusive=True, relabeledRows=len(relabeled)),
                  syntheticTraining=dict(rows=len(anchors), moisture=0, label='unhealthy', sampleWeight=2.),
                  classes=classifier.classes_.tolist(), numericFeatures=FEATURES, optionalFeatures=['oxygen'], categories={},
                  ranges=ranges(train, FEATURES),
                  units=dict(moisture='relative_percent', nitrogen='mg/kg', phosphorus='mg/kg', potassium='mg/kg', oxygen='percent'),
                  moistureCalibrationId='SYNTHETIC-DEMO-NOT-A-DEVICE-PROFILE',
                  metrics=dict(rows=46, testRows=len(test), testAccuracy=None, cvAccuracy=None),
-                 limitations=['16 moisture inputs are synthetic.', 'Zero-moisture anchors are synthetic assumptions, not new measurements.', 'All labels describe table position, not independently assessed plant health.'],
+                 limitations=['16 moisture inputs are synthetic.', 'Zero-moisture anchors are synthetic assumptions, not new measurements.', 'Labels use table position with a user-requested 40-70% moisture relabeling, not independently assessed plant health.'],
                  trees=[])
     for estimator in classifier.estimators_:
         tree = estimator.tree_
@@ -141,6 +156,7 @@ def main():
                   synthetic_training_rows=len(anchors), synthetic_sample_weight=2.,
                   max_features=fitted.max_features,
                   label_counts=dict(Counter(data.label)), training_pots=train.sample_id.tolist(), test_pots=test.sample_id.tolist(),
+                  relabeled_rows=relabeled,
                   demo_test_agreement=metrics(test.label, fitted.predict(test[FEATURES])),
                   note='Synthetic/proxy agreement only. Physical pot independence across experiments and shared moisture calibration are not verified. Do not present as real-world health accuracy.')
     (artifacts / 'health_demo_evaluation.json').write_text(json.dumps(report, indent=2) + '\n')
