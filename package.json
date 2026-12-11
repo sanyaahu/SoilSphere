@@ -30,6 +30,7 @@
     "api": "node --env-file-if-exists=server/.env server/server.mjs",
     "test:api": "node --test server/server.test.mjs",
     "test:ml": "node --experimental-strip-types --test server/ml.test.mjs",
+    "test:flux": "node --experimental-strip-types --test server/co2-flux.test.mjs",
     "typecheck": "tsc --noEmit",
     "android": "expo start --android",
     "ios": "expo start --ios",
