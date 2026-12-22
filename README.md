@@ -1,6 +1,6 @@
 # SoilSphere phone app
 
-An Expo/React Native frontend for the capstone sensor, with an offline fertilizer model, direct ESP32 readings, moisture calibration, and persistent collection of health-training samples. The model is integrated into this Expo app; no desktop Python window is needed.
+An Expo/React Native frontend for CMU's ECE Capstone (18-500) with an offline fertilizer model, direct ESP32 readings, moisture calibration, and persistent collection of health-training samples. The model is integrated into this Expo app; no desktop Python window is needed.
 
 ## Five-minute CO₂ flux calculator
 
